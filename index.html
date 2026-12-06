@@ -949,17 +949,18 @@ function repairSessionKcal(){
   return n;
 }
 const kcalRepaired = repairSessionKcal();
-/* Réparation : séance du 6/12/2026 (18 h 24) lancée depuis le tapis, Foulée connectée à la fin (4 s suivies sur 30 min) :
-   pente enregistrée à 0 %. Pente moyenne réelle donnée par Damien : 2,5 %. D+ et calories recalculés. */
+/* Réparation : séance du 6/12/2026 (18 h 24), programme « Pics crescendo 30 min » lancé depuis le tapis et modifié
+   (pics montés jusqu'à 10 %), Foulée connectée à la fin (4 s suivies sur 30 min) : pente enregistrée à 0 %.
+   Pente moyenne 2,5 % et max 10 % donnés par Damien. D+ et calories recalculés. */
 function repairJoinedSessions(){
-  const FIX = { 1796577877425: 2.5 };
+  const FIX = { 1796577877425: { avg: 2.5, max: 10, program: 'Pics crescendo 30 min', pid: 'pics5cresc30-20261205' } };
   const h = store.get('sessions', []); let n = 0;
   h.forEach(s => {
     if (!s || FIX[s.id] == null || s.inclineFix) return;
-    const i = FIX[s.id];
+    const f = FIX[s.id], i = f.avg;
     s.partial = s.partial || { tracked: (s.samples || []).length };
     if (s.end && s.duration) s.start = s.end - Math.round(s.duration) * 1000;
-    s.avgIncline = i; s.maxIncline = null; s.elevation = (Number(s.distance) || 0) * 1000 * i / 100; s.inclineFix = 'saisie';
+    s.avgIncline = i; s.maxIncline = f.max; s.program = s.program || f.program; s.pid = s.pid || f.pid; s.elevation = (Number(s.distance) || 0) * 1000 * i / 100; s.inclineFix = 'saisie';
     if (s.kcalSrc === 'estimation' || kcalImplausible(s.kcal, sessKcalEst(s))){ s.kcal = Math.round(sessKcalEst(s) * 10) / 10; s.kcalNet = netKcal(s.kcal, s.duration); s.kcalSrc = 'estimation'; }
     n++;
   });
