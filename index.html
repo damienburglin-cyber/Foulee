@@ -953,14 +953,16 @@ const kcalRepaired = repairSessionKcal();
    (pics montés jusqu'à 10 %), Foulée connectée à la fin (4 s suivies sur 30 min) : pente enregistrée à 0 %.
    Pente moyenne 2,5 % et max 10 % donnés par Damien. D+ et calories recalculés. */
 function repairJoinedSessions(){
-  const FIX = { 1796577877425: { avg: 2.5, max: 10, program: 'Pics crescendo 30 min', pid: 'pics5cresc30-20261205' } };
+  const FIX = { 1796577877425: { avg: 2.5, max: 10, program: 'Pics crescendo 30 min', pid: 'pics5cresc30-20261205' },
+    // 9/12/2026, 2e marche du soir (20 h 16) : même programme ajusté que celle de 18 h 15, Foulée connectée les 4 dernières s
+    1796844967568: { avg: 3.8, max: 8, program: 'Pingo · après-midi 20 min (ajusté)' } };
   const h = store.get('sessions', []); let n = 0;
   h.forEach(s => {
     if (!s || FIX[s.id] == null || s.inclineFix) return;
     const f = FIX[s.id], i = f.avg;
     s.partial = s.partial || { tracked: (s.samples || []).length };
     if (s.end && s.duration) s.start = s.end - Math.round(s.duration) * 1000;
-    s.avgIncline = i; s.maxIncline = f.max; s.program = s.program || f.program; s.pid = s.pid || f.pid; s.elevation = (Number(s.distance) || 0) * 1000 * i / 100; s.inclineFix = 'saisie';
+    s.avgIncline = i; s.maxIncline = f.max; s.program = s.program || f.program; s.pid = s.pid || f.pid || null; s.elevation = (Number(s.distance) || 0) * 1000 * i / 100; s.inclineFix = 'saisie';
     if (s.kcalSrc === 'estimation' || kcalImplausible(s.kcal, sessKcalEst(s))){ s.kcal = Math.round(sessKcalEst(s) * 10) / 10; s.kcalNet = netKcal(s.kcal, s.duration); s.kcalSrc = 'estimation'; }
     n++;
   });
@@ -1298,7 +1300,13 @@ async function connectDevice(device, att){
   $('#devName').textContent = (device.name || 'Tapis') + ' · connexion…';
   store.set('lastDevice', { id: device.id, name: device.name || '' });
   // Une seule écoute par appareil, même après plusieurs essais
-  device.ongattserverdisconnected = () => { log('err', 'Tapis déconnecté'); announce('Tapis déconnecté.' + (S.status === 'running' ? ' Séance enregistrée.' : '') + ' Reconnecte-le avec « Connecter le tapis ».', true); if (S.status === 'running') finishSession(); if (S.mode !== 'demo'){ driver = null; S.mode = null; setStatus('off'); } render(); };
+  device.ongattserverdisconnected = () => { log('err', 'Tapis déconnecté'); const live = session && (S.status === 'running' || S.status === 'paused');
+    // Séance en cours : gardée, elle reprend si le tapis revient dans les 20 min
+    if (live){ saveLive(); session = null; prog = null; boot = null; }
+    announce('Tapis déconnecté.' + (live ? ' Séance gardée : elle reprend à la reconnexion.' : ' Reconnecte-le avec « Connecter le tapis ».'), true);
+    if (S.mode !== 'demo'){ driver = null; S.mode = null; setStatus('off'); }
+    if (live) reconnectSoon();
+    render(); };
   try {
     log('', 'Connexion GATT…');
     const server = await withTimeout(device.gatt.connect(), 15000, 'Connexion GATT'); check();
@@ -1351,6 +1359,10 @@ function connectError(e){
 }
 // Au chargement : reconnexion au tapis déjà autorisé, sans passer par le sélecteur (Chrome n'ouvre le sélecteur que sur un geste).
 // Demande navigator.bluetooth.getDevices() ; sinon le journal le dit et le bouton reste nécessaire.
+// Après une coupure en séance : nouvel essai de connexion toutes les 15 s tant qu'une séance attend
+function reconnectSoon(){
+  setTimeout(async () => { if (driver || !pendingLive()) return; if (!conn) await autoConnect(); if (!driver && pendingLive()) reconnectSoon(); }, 15000);
+}
 async function autoConnect(){
   if (settings.autoConnect === false || driver || conn) return;
   if (!navigator.bluetooth) return;
@@ -1424,10 +1436,17 @@ function setStatus(st){
   if (st !== 'error') S.errorMsg = '';
   if (st === 'starting' && !boot) startBoot();
   if (st === 'running' && prev !== 'paused'){
-    if (!session || prev === 'idle' || prev === 'off'){ if (prev !== 'starting' || !session) beginSession(); }
-    if (!boot) startBoot();
+    const L = !session ? pendingLive() : null;
+    if (L && sameWalk(L)) resumeLive(L);
+    else {
+      if (L) closeLive(L, 'nouvelle marche');
+      if (!session || prev === 'idle' || prev === 'off'){ if (prev !== 'starting' || !session) beginSession(); }
+      if (!boot) startBoot();
+    }
   }
+  if (st === 'idle' && prev === 'off' && !session && pendingLive()) checkLiveOnIdle();
   if (st === 'running' && prev === 'paused' && driver && !boot) startBoot();
+  if (st === 'running' && prev === 'paused' && session) session.noGap = true;
   if (st !== 'running' && st !== 'starting') boot = null;
   if ((st === 'idle' || st === 'off') && (prev === 'running' || prev === 'paused')) finishSession();
   wake(st === 'running');
@@ -1441,8 +1460,10 @@ function beginSession(){
   resetCounters();
   session = { id: Date.now(), start: Date.now(), program: prog ? prog.p.name : null, pid: prog && (prog.pid || prog.p.pid) || null, plan: prog ? prog.p.segments : null, samples: [] };
 }
-function finishSession(){
+function finishSession(opt){
+  opt = opt || {};
   if (!session) return;
+  clearLive();
   const el = shown.elapsed();
   if (el >= 20){
     const st = sessionStats(session.samples);
@@ -1455,10 +1476,11 @@ function finishSession(){
       const bootS = session.samples.findIndex(x => x[4] >= 0);
       log('', 'Bilan programme : ' + done + '/' + session.plan.length + ' étapes faites' + (prog && prog.t >= progDur(prog.p) - 1 ? ', programme terminé' : ', arrêté avant la fin') + ' · secondes par étape ' + per.join('/') + ' (prévu ' + session.plan.map(x => x.d).join('/') + ')' + (bootS > 0 ? ' · mise en vitesse ' + bootS + ' s' : '') + ' · ' + (session.adjust || []).length + ' réglage(s) manuel(s)');
     }
-    const s = { id: session.id, start: session.start, end: Date.now(), program: session.program, duration: el, distance: shown.distance(), kcal: shown.kcal(), kcalNet: shown.kcalNet(), kcalSrc: shown.kcalSrc(), kcalTapis: S.m.kcal,
+    const s = { id: session.id, start: session.start, end: opt.end || Date.now(), program: session.program, duration: el, distance: shown.distance(), kcal: shown.kcal(), kcalNet: shown.kcalNet(), kcalSrc: shown.kcalSrc(), kcalTapis: S.m.kcal,
       pid: session.pid || null, plan: session.plan || null, adjust: session.adjust || [],
       maxSpeed: st.maxSpeed, avgIncline: st.avgIncline, maxIncline: st.maxIncline, elevation: st.elevation,
-      steps: S.m.steps || null, hrAvg: st.hrAvg, hrMax: st.hrMax, source: S.mode, partial: partial ? { tracked } : undefined,
+      steps: S.m.steps || null, hrAvg: st.hrAvg, hrMax: st.hrMax, source: S.mode || opt.source || null, partial: partial ? { tracked } : undefined,
+      gaps: (session.gaps || []).length ? session.gaps : undefined,
       samples: session.samples.filter((_, i) => i % 10 === 0) };
     s.avgSpeed = el ? s.distance / (el / 3600) : 0;
     if (partial) s.start = s.end - Math.round(el) * 1000; // début réel de la marche, d'après le compteur du tapis
@@ -1471,10 +1493,87 @@ function finishSession(){
     log('', 'Séance enregistrée : ' + hms(el) + ', ' + fr2(s.distance) + ' km');
     s.update = progUpdateProposal();
     if (s.update){ const hh = store.get('sessions', []); if (hh[0] && hh[0].id === s.id){ hh[0].update = s.update; store.set('sessions', hh); } }
-    showSummary(s, true);
+    if (!opt.quiet) showSummary(s, true);
   }
   session = null; prog = null; renderHistory();
 }
+
+/* ---------- Séance interrompue : reprise ----------
+   Android peut fermer la page en arrière-plan, et le Bluetooth peut couper : la séance en cours (relevé, programme,
+   réglages) est gardée toutes les 5 s. Si le tapis roule encore à la reconnexion (son compteur a continué), la séance
+   reprend là où elle était ; le trou est comblé avec les dernières valeurs tenues (le tapis les garde tant qu'on n'y touche pas).
+   Sinon, ou au bout de 20 min sans tapis, elle est enregistrée telle qu'elle était. */
+const LIVE_TTL = 20 * 60e3;
+let liveCloseT = null;
+function saveLive(){
+  if (!session) return;
+  store.set('live', { at: Date.now(), session, mode: S.mode,
+    prog: prog ? { id: prog.p.id, t: prog.t, seg: prog.seg, pid: prog.pid, edits: prog.edits || [], counted: !!prog.counted, over: !!prog.over } : null,
+    m: Object.assign({}, S.m), loc: Object.assign({}, S.loc), last: [S.speed, S.incline] });
+}
+function clearLive(){ try { localStorage.removeItem('foulee.live'); } catch(e){} }
+const pendingLive = () => { const L = store.get('live', null); return L && L.session ? L : null; };
+const segAt = (p, t) => { let acc = 0; for (let k = 0; k < p.segments.length; k++){ acc += p.segments[k].d; if (t < acc) return k; } return p.segments.length - 1; };
+// Même marche ? Le compteur du tapis a continué depuis la dernière sauvegarde (une nouvelle marche repart de 0)
+function sameWalk(L){
+  if (Date.now() - L.at > LIVE_TTL) return false;
+  if (S.m.elapsed == null || L.m.elapsed == null) return true;
+  return S.m.elapsed >= L.m.elapsed - 5;
+}
+// Comble un trou du relevé avec la dernière mesure : t0 = dernier relevé, t1 = maintenant
+function fillGap(t0, t1, last, why){
+  const n = Math.floor(t1 - t0) - 1; if (n < 2 || !session) return 0;
+  for (let k = 1; k <= n; k++) session.samples.push([t0 + k, last[1], last[2], 0, prog && !prog.over ? segAt(prog.p, Math.max(0, prog.t - n + k)) : -1]);
+  (session.gaps = session.gaps || []).push([Math.round(t0), Math.round(t0 + n)]);
+  log('err', 'Relevé interrompu ' + hms(n) + ' (' + why + ') : comblé avec ' + fr1(last[1]) + ' km/h, ' + last[2] + ' %');
+  return n;
+}
+function resumeLive(L){
+  clearTimeout(liveCloseT); clearLive();
+  session = L.session;
+  const lastSm = session.samples[session.samples.length - 1] || [0, L.last[0], L.last[1], 0, -1];
+  const gapWall = Math.max(0, Math.round((Date.now() - L.at) / 1000));
+  const nowT = S.m.elapsed != null ? S.m.elapsed : lastSm[0] + gapWall, gap = Math.max(0, nowT - lastSm[0]);
+  S.loc = Object.assign({}, L.loc); S.loc.elapsed += gap; S.loc.distance += lastSm[1] * gap / 3600; S.loc.kcal += kcalPerMin(lastSm[1], lastSm[2]) * gap / 60;
+  const p = L.prog && programs.find(x => x.id === L.prog.id);
+  if (p){
+    prog = { p, t: L.prog.t + gap, seg: L.prog.seg, pid: L.prog.pid, edits: L.prog.edits, counted: L.prog.counted, over: L.prog.over };
+    if (prog.t >= progDur(p)){ prog.t = progDur(p); prog.over = true; if (!prog.counted){ prog.counted = true; countDone(p.id); } }
+  }
+  fillGap(lastSm[0], nowT, [0, lastSm[1], lastSm[2]], 'tapis perdu de vue');
+  // Le tapis garde ses valeurs : on les reprend, et le programme repart à l'étape où il en serait
+  S.targetSpeed = Math.round(S.speed * 10) / 10 || S.targetSpeed; S.targetIncline = Math.round(S.incline / incStep()) * incStep();
+  if (prog && !prog.over){ const k = segAt(prog.p, prog.t); if (k !== prog.seg) applySegment(k); }
+  log('', 'Séance reprise après ' + hms(gap) + ' sans le tapis' + (prog ? ' · programme « ' + prog.p.name + ' », ' + (prog.over ? 'terminé entre-temps' : 'étape ' + (prog.seg + 1)) : ''));
+  announce('Séance reprise.'); toast('Séance reprise : ' + hms(gap) + ' sans le tapis, complétées avec ses dernières valeurs');
+}
+// Enregistre la séance interrompue telle qu'elle était, sans toucher à ce qui tourne maintenant
+function closeLive(L, why){
+  clearTimeout(liveCloseT);
+  const keep = { session, prog, m: S.m, loc: S.loc };
+  session = L.session; S.m = Object.assign({}, L.m); S.loc = Object.assign({}, L.loc);
+  const p = L.prog && programs.find(x => x.id === L.prog.id);
+  prog = p ? { p, t: L.prog.t, seg: L.prog.seg, pid: L.prog.pid, edits: L.prog.edits, counted: L.prog.counted, over: L.prog.over } : null;
+  log('', 'Séance interrompue enregistrée telle qu\'elle était (' + why + ')');
+  finishSession({ end: L.at, quiet: true, source: L.mode });
+  session = keep.session; prog = keep.prog; S.m = keep.m; S.loc = keep.loc;
+  toast('Séance interrompue enregistrée dans l\'historique');
+}
+// Tapis reconnecté mais arrêté : la marche s'est finie pendant la coupure
+function checkLiveOnIdle(){
+  clearTimeout(liveCloseT);
+  liveCloseT = setTimeout(() => { const L = pendingLive(); if (L && !session && S.status !== 'running' && S.status !== 'starting') closeLive(L, 'tapis arrêté à la reconnexion'); }, 6000);
+}
+// Au lancement : séance gardée d'avant le rechargement de la page
+function liveAtLoad(){
+  const L = pendingLive(); if (!L) return;
+  if (Date.now() - L.at > LIVE_TTL){ closeLive(L, 'plus de 20 min sans le tapis'); return; }
+  log('', 'Séance en cours retrouvée (gardée il y a ' + hms((Date.now() - L.at) / 1000) + ') : elle reprendra si le tapis roule encore');
+  notice('<div><b>Séance en cours retrouvée.</b> Si le tapis roule encore, elle reprend dès qu\'il est reconnecté.</div>');
+}
+setInterval(() => { const L = pendingLive(); if (L && !session && Date.now() - L.at > LIVE_TTL) closeLive(L, 'plus de 20 min sans le tapis'); }, 60e3);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveLive(); });
+addEventListener('pagehide', saveLive);
 
 /* ---------- Pont avec Route des Vins ----------
    Codes : « FP1 » = programme (Hugo → Foulée, dans le lien #prog=…), « FS1 » = séance (Foulée → Route des Vins, copié puis collé : claude.ai ne le laisse pas passer dans le lien).
@@ -1952,7 +2051,7 @@ function applySegment(k){ const s = prog.p.segments[k]; prog.seg = k; prog.manua
   if (k > 0){ const ef = prog.p.segments.map(q => vo2(q.s, q.i)), lo = Math.min(...ef), hi = Math.max(...ef), rel = hi - lo > 0.5 ? (ef[k] - lo) / (hi - lo) : effortAbs(s.s, s.i), z = ZONES.find(q => rel < q[0])[1];
     srZone.said = z; srZone.cand = z; announce('Étape ' + (k + 1) + ' sur ' + prog.p.segments.length + ' : ' + fr1(s.s) + ' km/h, pente ' + s.i + ' %. Zone ' + z + '.'); } log('', 'Programme : étape ' + (k + 1) + ', ' + fr1(s.s) + ' km/h, ' + s.i + ' %'); }
 function progTick(){
-  if (!prog || S.status !== 'running' || boot) return;
+  if (!prog || S.status !== 'running' || boot || prog.over) return;
   prog.t++;
   const tot = progDur(prog.p);
   if (prog.t >= tot){ if (!prog.counted){ prog.counted = true; countDone(prog.p.id); } log('', 'Programme terminé'); announce('Programme terminé, le tapis s\'arrête.'); stopBelt(); if (S.mode !== 'ftms' && S.mode !== 'demo') {} return; }
@@ -2494,7 +2593,19 @@ function bgSynth(g, w, h, C, en, now, dt, horizon){
 setInterval(() => {
   if (S.status === 'running'){
     S.loc.elapsed++; S.loc.distance += S.speed / 3600; S.loc.kcal += kcalPerMin(S.speed, S.incline) / 60;
-    if (session) session.samples.push([Math.round(shown.elapsed()), S.speed, S.incline, S.m.hr || 0, prog && !boot ? prog.seg : -1]);
+    if (session){
+      const tNow = Math.round(shown.elapsed()), ls = session.samples[session.samples.length - 1];
+      // Page gelée en arrière-plan (le compteur du tapis a sauté) : le programme rattrape le temps passé, le trou est comblé.
+      // Pas après une pause demandée (le compteur peut avoir tourné pendant la pause).
+      if (ls && !session.noGap && tNow - ls[0] > 3){
+        const n = tNow - ls[0] - 1;
+        if (prog && !prog.over && !boot){ prog.t += n; if (prog.t >= progDur(prog.p)){ prog.t = progDur(prog.p); prog.over = true; if (!prog.counted){ prog.counted = true; countDone(prog.p.id); } } else { const k = segAt(prog.p, prog.t); if (k !== prog.seg) applySegment(k); } }
+        fillGap(ls[0], tNow, ls, 'page en pause');
+      }
+      session.noGap = false;
+      session.samples.push([tNow, S.speed, S.incline, S.m.hr || 0, prog && !boot ? prog.seg : -1]);
+      if (S.loc.elapsed % 5 === 0) saveLive();
+    }
     syncTick();
     progTick();
   } else if (S.status === 'starting' && boot && driver && S.mode !== 'demo') bootTick();
@@ -2717,6 +2828,7 @@ seedHistory(); renderPresets(); renderInfo(); render();
 let t0 = 'seance'; try { t0 = sessionStorage.getItem('foulee.tab') || 'seance'; } catch(e){}
 selectTab(t0);
 readHashProgram();
+liveAtLoad();
 diag().then(autoConnect);
 })();
 </script>
