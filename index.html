@@ -1839,7 +1839,7 @@ function startPause(){
 function stopBelt(){ if (driver) driver.stop(); }
 
 /* ---------- Programmes ---------- */
-// Programmes de départ : Coteaux, Décrassage et Montées (liste ADDED ci-dessous)
+// Programmes de départ : liste ADDED ci-dessous (Décrassage et Montées 15 min retirés en déc. 2026 : Coteaux, le plus intense, reste seul en 15 min)
 const EXAMPLES = [];
 let programs = store.get('programs', null) || EXAMPLES;
 const saveProgs = () => store.set('programs', programs);
@@ -1848,11 +1848,6 @@ const ADDED = [
   { id: 'p5', name: 'Coteaux 15 min', segments: [
     {d:120,s:3,i:0},{d:90,s:3.5,i:1},{d:90,s:3.5,i:2},{d:90,s:4,i:2},{d:90,s:3.5,i:3},
     {d:90,s:4,i:0},{d:90,s:4,i:3},{d:90,s:3.5,i:1},{d:150,s:3,i:0}] },
-  { id: 'p6', name: 'Décrassage 15 min', segments: [
-    {d:150,s:2,i:0},{d:150,s:2.3,i:0},{d:240,s:2.6,i:0},{d:150,s:3,i:0},{d:120,s:2.5,i:0},{d:90,s:2,i:0}] },
-  { id: 'p7', name: 'Montées 15 min', segments: [
-    {d:120,s:3,i:0},{d:90,s:3,i:1},{d:90,s:3,i:2},{d:90,s:3,i:3},{d:90,s:3,i:4},
-    {d:90,s:3.5,i:2},{d:90,s:3.5,i:0},{d:90,s:3,i:4},{d:150,s:3,i:0}] },
   { id: 'p8', name: 'Vallons 70 min', segments: [
     {d:300,s:4,i:0},{d:240,s:4.5,i:0},{d:240,s:5,i:1},{d:240,s:4.5,i:3},{d:240,s:4.5,i:5},{d:180,s:5.5,i:1},{d:180,s:6,i:0},{d:240,s:5,i:2},{d:240,s:4.5,i:4},{d:180,s:5,i:3},{d:180,s:6,i:2},{d:240,s:5.5,i:0},{d:240,s:4,i:5},{d:180,s:5,i:2},{d:180,s:6,i:1},{d:240,s:4.5,i:4},{d:180,s:5.5,i:2},{d:180,s:6,i:0},{d:180,s:4.5,i:0},{d:120,s:4,i:0}] },
   { id: 'p9', name: 'Balade 70 min', segments: [
@@ -1880,7 +1875,6 @@ const ADDED = [
 ];
 // Programmes ajoutés puis revus : remplacés seulement s'ils n'ont pas été modifiés à la main
 const REVISED = [
-  { id: 'p6', old: { name: 'Décrassage 12 min', segments: [{d:120,s:2,i:0},{d:120,s:2.3,i:0},{d:180,s:2.6,i:0},{d:120,s:3,i:0},{d:90,s:2.5,i:0},{d:90,s:2,i:0}] } }
 ];
 REVISED.forEach(r => {
   const k = programs.findIndex(x => x.id === r.id), nu = ADDED.find(x => x.id === r.id);
@@ -1895,19 +1889,27 @@ ADDED.forEach(p => {
 });
 // Programmes retirés (nov. 2026) : Marche 15, Marche 20, Marche 20 finale à 3,5 et Collines 15.
 // Enlevés une seule fois des listes déjà enregistrées ; les programmes créés à la main restent.
-const REMOVED = ['p1', 'p2', 'p3', 'p4'];
+const REMOVED = ['p1', 'p2', 'p3', 'p4', 'p6', 'p7'];
 if (!store.get('removed.v1', false)){
   const n = programs.length;
   programs = programs.filter(p => !REMOVED.includes(p.id));
   if (programs.length !== n) saveProgs();
   store.set('removed.v1', true);
 }
-const REMOVED_NAMES = ['Marche 15 min', 'Marche 20 min', 'Marche 20 min, finale à 3,5', 'Collines 15 min'];
+const REMOVED_NAMES = ['Marche 15 min', 'Marche 20 min', 'Marche 20 min, finale à 3,5', 'Collines 15 min', 'Décrassage 12 min', 'Décrassage 15 min', 'Montées 15 min'];
 if (!store.get('removed.v2', false)){
   const n = programs.length;
   programs = programs.filter(p => !REMOVED_NAMES.includes(String(p.name).replace(/( \((importé|copie)\))+$/, '')));
   if (programs.length !== n) saveProgs();
   store.set('removed.v2', true);
+}
+// Programmes de 15 min (déc. 2026, demande de Damien) : on ne garde que Coteaux 15 min, le plus intense ;
+// Décrassage et Montées sont enlevés une seule fois, copies comprises.
+if (!store.get('removed.v3', false)){
+  const n = programs.length, gone = ['p6', 'p7'], names = ['Décrassage 12 min', 'Décrassage 15 min', 'Montées 15 min'];
+  programs = programs.filter(p => !gone.includes(p.id) && !names.includes(String(p.name).replace(/( \((importé|copie)\))+$/, '')));
+  if (programs.length !== n) saveProgs();
+  store.set('removed.v3', true);
 }
 // Vallons 70 min : remis s'il manque (identifiant différent, ou liste écrasée par un import)
 if (!store.get('ensured.p8', false)){
