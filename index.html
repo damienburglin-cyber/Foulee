@@ -1068,7 +1068,7 @@ function FitShowDriver(server, svc, wr, nt){
 
 /* ---------- Pilote FTMS (service 0x1826, standard Bluetooth) ---------- */
 function FTMSDriver(server, svc, data, cp, st){
-  let lastFtms = '';
+  let lastFtms = '', prevEl = null, movingN = 0;
   const write = async (arr, label) => { try { await cp.writeValueWithResponse(new Uint8Array(arr)); log('tx', label + '  ' + hex(arr)); } catch(e){ log('err', label + ' refusé : ' + e.message); } };
   data.addEventListener('characteristicvaluechanged', e => {
     const dv = e.target.value, f = dv.getUint16(0, true); let i = 2;
@@ -1087,7 +1087,18 @@ function FTMSDriver(server, svc, data, cp, st){
     } catch(err){}
     const k = fr1(S.speed) + '|' + S.incline;
     if (k !== lastFtms){ lastFtms = k; log('rx', 'Mesure reçue : vitesse ' + fr1(S.speed) + ' km/h · pente ' + S.incline + ' %'); }
-    if (S.speed > 0 && (S.status === 'idle' || S.status === 'starting')) setStatus('running');
+    // Vitesse lue alors que l'appli est à l'arrêt : une marche ne démarre (ou ne reprend) que si le compteur du tapis avance,
+    // et pas dans les 10 s après un arrêt. Juste après l'arrêt, le tapis renvoie encore sa dernière vitesse et ses compteurs :
+    // c'était la « séance fantôme » du 10/12/2026 (4 s, enregistrée avec les 30 min de la vraie séance).
+    const elOn = S.m.elapsed != null && prevEl != null && S.m.elapsed > prevEl;
+    movingN = S.speed > 0 ? movingN + 1 : 0;
+    if (S.speed > 0 && S.status === 'starting') setStatus('running');
+    else if (S.speed > 0 && S.status === 'idle'){
+      const sinceStop = Date.now() - (S.stoppedAt || 0);
+      if (sinceStop > 10000 && (elOn || (S.m.elapsed == null && movingN >= 3))) setStatus('running');
+      else if (movingN === 1) log('', 'Vitesse ' + fr1(S.speed) + ' km/h lue à l\'arrêt' + (sinceStop <= 10000 ? ' juste après l\'arrêt' : ' sans compteur qui avance') + ' : pas de nouvelle séance');
+    }
+    if (S.m.elapsed != null) prevEl = S.m.elapsed;
     render();
     if (boot && S.status === 'running') bootTick();
   });
@@ -1448,7 +1459,7 @@ function setStatus(st){
   if (st === 'running' && prev === 'paused' && driver && !boot) startBoot();
   if (st === 'running' && prev === 'paused' && session) session.noGap = true;
   if (st !== 'running' && st !== 'starting') boot = null;
-  if ((st === 'idle' || st === 'off') && (prev === 'running' || prev === 'paused')) finishSession();
+  if ((st === 'idle' || st === 'off') && (prev === 'running' || prev === 'paused')){ S.stoppedAt = Date.now(); finishSession(); }
   wake(st === 'running');
   // Grand écran : s'ouvre au départ de la séance, se ferme à la fin (sauf si on l'a réduit)
   const live = s => s === 'running' || s === 'paused' || s === 'starting';
@@ -2597,12 +2608,14 @@ setInterval(() => {
       const tNow = Math.round(shown.elapsed()), ls = session.samples[session.samples.length - 1];
       // Page gelée en arrière-plan (le compteur du tapis a sauté) : le programme rattrape le temps passé, le trou est comblé.
       // Pas après une pause demandée (le compteur peut avoir tourné pendant la pause).
-      if (ls && !session.noGap && tNow - ls[0] > 3){
+      // Seulement entre deux relevés pris sur le compteur du tapis : au début d'une séance rejointe en cours, le premier relevé
+      // vient du compteur de l'appli (1 s) et le suivant du tapis (déjà à 30 min) ; ce n'est pas un trou à combler.
+      if (ls && !session.noGap && session.mPrev && S.m.elapsed != null && tNow - ls[0] > 3){
         const n = tNow - ls[0] - 1;
         if (prog && !prog.over && !boot){ prog.t += n; if (prog.t >= progDur(prog.p)){ prog.t = progDur(prog.p); prog.over = true; if (!prog.counted){ prog.counted = true; countDone(prog.p.id); } } else { const k = segAt(prog.p, prog.t); if (k !== prog.seg) applySegment(k); } }
         fillGap(ls[0], tNow, ls, 'page en pause');
       }
-      session.noGap = false;
+      session.noGap = false; session.mPrev = S.m.elapsed != null;
       session.samples.push([tNow, S.speed, S.incline, S.m.hr || 0, prog && !boot ? prog.seg : -1]);
       if (S.loc.elapsed % 5 === 0) saveLive();
     }
